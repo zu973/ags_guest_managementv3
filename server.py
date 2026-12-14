@@ -8,13 +8,16 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
 
 # ==================== CONFIGURATION ====================
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "ags2026")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "ags0960@1234")
 DB_PATH = os.environ.get("DB_PATH", "ags_cloud_manager.db")
 # =======================================================
 
 app = FastAPI(title="AGS Cloud Proxy & Device Control")
 
 def get_db():
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
@@ -105,7 +108,6 @@ async def fetch_proxies_by_token(token: str, request: Request):
     client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "0.0.0.0").split(",")[0].strip()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    # এই API URL কয়টা ডিভাইসে চলছে তা রেকর্ড রাখা
     cur.execute("""
         INSERT INTO api_usage_logs (api_id, device_id, device_model, ip_address, last_used)
         VALUES (?, ?, ?, ?, ?)
@@ -115,7 +117,6 @@ async def fetch_proxies_by_token(token: str, request: Request):
             last_used = excluded.last_used
     """, (api_row["id"], dev_id, dev_model, client_ip, now_str))
 
-    # ডিভাইস টেবিলে কোন API ব্যবহার করছে তা আপডেট করা
     cur.execute("UPDATE devices SET api_label = ?, last_seen = ? WHERE device_id = ?", (api_row["label"], now_str, dev_id))
 
     cur.execute("SELECT proxy FROM proxy_pool WHERE api_id = ?", (api_row["id"],))
@@ -177,7 +178,7 @@ async def device_heartbeat(request: Request):
 @app.post("/admin/login")
 async def admin_login(request: Request):
     data = await request.json()
-    if data.get("password") == ADMIN_PASSWORD:
+    if str(data.get("password", "")).strip() == ADMIN_PASSWORD:
         return {"ok": True}
     raise HTTPException(status_code=401, detail="Wrong Password")
 
@@ -361,7 +362,7 @@ async def device_action(request: Request):
 
 # ==================== BLACK & NAVY BLUE DASHBOARD UI ====================
 
-DASHBOARD_HTML = """<!DOCTYPE html>
+DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="bn">
 <head>
 <meta charset="UTF-8">
@@ -425,7 +426,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .btn-ghost { background: #0a142b; color: var(--text-dim); border: 1px solid var(--card-border); }
   .btn-ghost:hover { color: #fff; border-color: var(--accent-cyan); }
 
-  /* Main Layout */
   .topbar {
     background: rgba(9, 18, 38, 0.9); backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--card-border); padding: 16px 28px;
@@ -499,7 +499,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <h1>AGS <span>CLOUD</span></h1>
     <p>Navy & Black Command Center — Admin Access Only</p>
     <input type="password" id="passInput" placeholder="Enter Admin Password..." onkeydown="if(event.key==='Enter') doLogin()">
-    <button class="btn btn-primary" style="width:100%; justify-content:center; margin-top:14px;" onclick="doLogin()">UNLOCK DASHBOARD</button>
+    <button id="unlockBtn" class="btn btn-primary" style="width:100%; justify-content:center; margin-top:14px;" onclick="doLogin()">UNLOCK DASHBOARD</button>
     <p id="loginErr" style="color:#f87171; margin-top:12px; margin-bottom:0;"></p>
   </div>
 </div>
@@ -660,18 +660,34 @@ async function apiReq(url, method="GET", body=null) {
 }
 
 async function doLogin() {
-  const p = document.getElementById("passInput").value;
-  const res = await fetch("/admin/login", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: p })
-  });
-  if (res.ok) {
-    adminPass = p;
-    localStorage.setItem("ags_admin_pass", p);
-    document.getElementById("loginView").style.display = "none";
-    document.getElementById("appView").style.display = "block";
-    refreshState();
-  } else {
-    document.getElementById("loginErr").innerText = "ভুল পাসওয়ার্ড!";
+  const p = document.getElementById("passInput").value.trim();
+  const errEl = document.getElementById("loginErr");
+  const btn = document.getElementById("unlockBtn");
+  errEl.innerText = "";
+  if (!p) {
+    errEl.innerText = "পাসওয়ার্ড লেখো!";
+    return;
+  }
+  btn.innerText = "CHECKING...";
+  try {
+    const res = await fetch("/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: p })
+    });
+    if (res.ok) {
+      adminPass = p;
+      localStorage.setItem("ags_admin_pass", p);
+      document.getElementById("loginView").style.display = "none";
+      document.getElementById("appView").style.display = "block";
+      refreshState();
+    } else {
+      errEl.innerText = "ভুল পাসওয়ার্ড!";
+    }
+  } catch (e) {
+    errEl.innerText = "সার্ভার কানেকশন এরর!";
+  } finally {
+    btn.innerText = "UNLOCK DASHBOARD";
   }
 }
 
@@ -700,7 +716,6 @@ async function refreshState() {
   document.getElementById("stPending").innerText = data.stats.pending_devices;
   document.getElementById("pendingBadge").innerText = data.stats.pending_devices;
 
-  // Render Approved Devices
   const appTb = document.getElementById("approvedTable");
   appTb.innerHTML = "";
   data.devices.filter(d => d.status === "APPROVED").forEach(d => {
@@ -717,7 +732,6 @@ async function refreshState() {
     </tr>`;
   });
 
-  // Render Pending User Menu
   const penTb = document.getElementById("pendingTable");
   penTb.innerHTML = "";
   data.devices.filter(d => d.status === "PENDING").forEach(d => {
@@ -735,7 +749,6 @@ async function refreshState() {
     </tr>`;
   });
 
-  // Render Banned Devices
   const banTb = document.getElementById("bannedTable");
   banTb.innerHTML = "";
   data.devices.filter(d => d.status === "BANNED").forEach(d => {
@@ -748,7 +761,6 @@ async function refreshState() {
     </tr>`;
   });
 
-  // Render APIs
   const apiTb = document.getElementById("apiTable");
   apiTb.innerHTML = "";
   data.apis.forEach(a => {
